@@ -58,6 +58,31 @@ static volatile uint8_t  s_dashB0 = 0;
 static volatile uint8_t  s_dashB3 = 0;
 static volatile bool     s_dashSeen = false;
 
+/* ── Bridge 0xC1 source (freestar_ecu_bridge) ──────────────────────────────
+ * Written from link_recv_cb() in the WiFi task, read from can_rx_task(). The
+ * 0xB0 fields above are safe on width alone; a 40-byte frame is not, so this
+ * one takes a critical section. It is entered for a memcpy (tens of cycles)
+ * from the WiFi callback, which is short enough not to starve the radio —
+ * unlike s_data_mutex, whose 5 ms take could.
+ *
+ * The frame is stored verbatim and decoded at use, so a future bridge revision
+ * that appends fields needs no change here beyond extending the length guard. */
+static uint8_t           s_bridgeFrame[40];
+static volatile int      s_bridgeLen = 0;
+static volatile bool     s_bridgeSeen = false;
+static volatile uint32_t s_lastBridgeMs = 0;
+static portMUX_TYPE      s_bridgeMux = portMUX_INITIALIZER_UNLOCKED;
+
+static inline int16_t brS16(const uint8_t *b, int off)
+{
+    return (int16_t)((uint16_t)b[off] | ((uint16_t)b[off + 1] << 8));
+}
+
+static inline uint16_t brU16(const uint8_t *b, int off)
+{
+    return (uint16_t)((uint16_t)b[off] | ((uint16_t)b[off + 1] << 8));
+}
+
 /* ---- CAN Remote Port responder (2026-09-24) ----
  * Answers the ECU's MS2/Extra CAN-poll ports request (MSG_REQ) with a MSG_RSP
  * pushing 2 bytes into outpc gpioport[1..2] (Remote Port 3 = gpioport[2]).
@@ -272,6 +297,40 @@ static void can_rx_task(void *arg)
         if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
             int32_t rawRpm, rawMap, rawClt, rawMat, rawTps, rawBatt, rawAfr, rawBaro;
             int16_t rawIac;
+
+            /* ── Bridge snapshot ─────────────────────────────────────────────
+             * Copied once per pass so every field below comes from ONE frame
+             * rather than from a mix of two.
+             *
+             * SOURCE SELECTION: the MS2 CAN broadcast wins whenever it is
+             * alive, because it carries fields no OBD-II ECU can report (fuel
+             * table, launch, rev limiter) and every existing install has it.
+             * The SDB stream counts as alive too — it is the same ECU, just a
+             * different broadcast. Only when both are silent does the bridge
+             * take over. Nothing is persisted and there is no setting: a car
+             * with both links live uses the richer one, automatically. */
+            uint8_t  br[40];
+            int      brLen = 0;
+            bool     brSeen = false;
+            uint32_t brMs = 0;
+            portENTER_CRITICAL(&s_bridgeMux);
+            brLen  = s_bridgeLen;
+            brSeen = s_bridgeSeen;
+            brMs   = s_lastBridgeMs;
+            if (brLen > 0) memcpy(br, s_bridgeFrame, (size_t)brLen);
+            portEXIT_CRITICAL(&s_bridgeMux);
+
+            const bool bridgeFresh = brSeen && brLen >= 32 &&
+                                     ((uint32_t)now_ms - brMs) < 1500;
+            /* flags.b0 = the bridge has a plausible block from its ECU. A live
+             * bridge with a silent ECU must show "no data", not the last good
+             * numbers dressed up as live — the same distinction the 0xB0 mask=0
+             * heartbeat makes on the box link. */
+            const bool bridgeValid = bridgeFresh && (br[3] & 0x01) != 0;
+            const bool useBridge = bridgeValid && !fresh && !sdbFresh;
+            const bool brHas32 = useBridge && brLen >= 34;   /* mph10 present */
+            const bool brHas40 = useBridge && brLen >= 40;   /* trims + O2   */
+
             /* sdbFresh is a TIME gate only: it says an SDB frame arrived within
              * 1 s, not WHICH groups arrived. The fallback below reads fixed
              * offsets in s_sdb[], so a partial SDB stream was treated as a
@@ -303,6 +362,21 @@ static void can_rx_task(void *arg)
             rawAfr  = s_lastAfr;
             rawIac  = s_lastIac;
             rawBaro = fresh ? rdS16(16) : 1000;
+
+            /* Bridge overrides the whole primary set at once — never a mix of a
+             * live bridge value and a zeroed CAN field, which would read as a
+             * real 0 rpm next to a real coolant temperature. */
+            if (useBridge) {
+                rawRpm  = brU16(br, 4);
+                rawMap  = brS16(br, 6);
+                rawClt  = brS16(br, 8);
+                rawMat  = brS16(br, 10);
+                rawTps  = brS16(br, 12);
+                rawBatt = brS16(br, 14);
+                rawAfr  = brS16(br, 16);
+                rawBaro = brS16(br, 18);
+                rawIac  = brS16(br, 20);
+            }
 
             /* Spark table + rev-lim from gp10 status bytes, live timing from
              * gp01 (adv_deg @8). status1 bit6 stblsw = 3rd spark table active
@@ -368,7 +442,8 @@ static void can_rx_task(void *arg)
             }
 
             bool advSeen = s_seen[1];
-            s_data.sparkAdv10 = (fresh && advSeen) ? rdS16(8) : INT32_MIN;   /* INT32_MIN = stale */
+            s_data.sparkAdv10 = useBridge ? (int32_t)brS16(br, 26)
+                            : ((fresh && advSeen) ? rdS16(8) : INT32_MIN);   /* INT32_MIN = stale */
 
             /* gp17 [0-1] = outpc.boost_targ, S16 kPa x0.1 (absolute). Firmware only
              * writes it inside the closed-loop branch -> reads 0 while tune is
@@ -388,8 +463,20 @@ static void can_rx_task(void *arg)
              * UI hides the label rather than showing noise. */
             s_data.syncLossReason = 0;
 
-            s_data.canOk = fresh || sdbFresh;
+            s_data.canOk = fresh || sdbFresh || useBridge;
             s_data.sdbOk = sdbFresh;
+            s_data.bridgeOk = bridgeFresh;
+            s_data.source   = useBridge ? 1 : 0;
+
+            /* Say it once on the console when the source flips, so "why did the
+             * gauges change?" has an answer in the log rather than a theory. */
+            static uint8_t s_lastSource = 0xFF;
+            if (s_data.source != s_lastSource) {
+                s_lastSource = s_data.source;
+                printf("[CAN] engine source -> %s\n",
+                       useBridge ? "bridge 0xC1" : (fresh ? "MS2 0x5F0"
+                                 : (sdbFresh ? "MS2 SDB" : "none")));
+            }
             s_data.rpm    = (uint16_t)maPush(&s_maRpm, rawRpm);
             s_data.map    = (int16_t)maPush(&s_maMap, rawMap);
             s_data.clt    = (int16_t)maPush(&s_maClt, rawClt);
@@ -404,12 +491,37 @@ static void can_rx_task(void *arg)
             s_data.indR   = dashFresh && (s_dashB0 & 0x02);
             s_data.highBeam = dashFresh && (s_dashB0 & 0x04);
             s_data.ioboxOk = dashFresh;
+            s_data.resetReason = can_rx_get_reset_reason();
             /* Box mode echoes: gate on link health so a dead link shows
              * "unknown" (0xFF / false) instead of the last frozen mode. */
             s_data.fanMode   = dashFresh ? can_rx_get_fan_mode()   : 0xFF;
             s_data.iacMode   = dashFresh ? can_rx_get_iac_mode()   : 0xFF;
             s_data.buzzerOn  = dashFresh && can_rx_get_buzzer_on();
-            s_data.speedMph  = can_rx_get_speed();
+
+            /* Speed: the box's own sensor is the car-specific one, so it wins
+             * whenever it is reporting. OBD-II PID 0x0D is the fallback for a
+             * customer car with no box fitted (255 = the box has never spoken). */
+            const uint8_t boxSpd = can_rx_get_speed();
+            if (boxSpd == 255 && brHas32) {
+                const int16_t m10 = brS16(br, 32);
+                s_data.speedMph = (m10 > 0) ? (uint8_t)(m10 / 10) : 0;
+                s_data.mph10    = m10;
+            } else {
+                s_data.speedMph = boxSpd;
+                s_data.mph10    = (boxSpd == 255) ? 0 : (int16_t)boxSpd * 10;
+            }
+
+            /* Bridge-only channels. Trims and O2 exist in the 40-byte revision
+             * only; a v0.1.0 32-byte bridge leaves them 0, and 0 is also what a
+             * serial MS2/Speeduino profile reports (neither has them in 0xC1).
+             * MIL is OBD status1 bit 7 — ONLY meaningful on the OBD profile,
+             * because the serial profiles pass the ECU's own status1 byte
+             * through and bit 7 means something else entirely there. */
+            s_data.stft10 = brHas40 ? brS16(br, 34) : 0;
+            s_data.ltft10 = brHas40 ? brS16(br, 36) : 0;
+            s_data.o2mv   = brHas40 ? brU16(br, 38) : 0;
+            s_data.mil    = useBridge && br[2] == 2 && (br[28] & 0x80);
+
             s_data.lastRxMs = s_lastRxMs;
             s_data.lastSdbMs = s_lastSdbMs;
 
@@ -547,6 +659,28 @@ void can_rx_set_dash_status(uint8_t b0, uint8_t b3)
     s_lastDashMs = esp_timer_get_time() / 1000;
 }
 
+/* Engine data from freestar_ecu_bridge (ESP-NOW 0xC1).
+ * Length is remembered so a 32-byte v0.1.0 frame from an un-updated bridge
+ * still works — the four appended fields simply stay at 0. */
+void can_rx_set_bridge_frame(const uint8_t *f, int len)
+{
+    if (!f || len < 32) return;
+    if (len > (int)sizeof(s_bridgeFrame)) len = (int)sizeof(s_bridgeFrame);
+
+    portENTER_CRITICAL(&s_bridgeMux);
+    memcpy(s_bridgeFrame, f, (size_t)len);
+    s_bridgeLen    = len;
+    s_lastBridgeMs = (uint32_t)(esp_timer_get_time() / 1000);
+    s_bridgeSeen   = true;
+    portEXIT_CRITICAL(&s_bridgeMux);
+}
+
+bool can_rx_bridge_active(void)
+{
+    return s_bridgeSeen &&
+           ((uint32_t)(esp_timer_get_time() / 1000) - s_lastBridgeMs) < 1500;
+}
+
 /* Gas % from B0 v3 telemetry byte [5] — single-byte write, same benign
  * atomicity class as s_dashB0. 255 = no telemetry seen yet. */
 static volatile uint8_t s_gasPct = 255;
@@ -583,6 +717,9 @@ uint8_t can_rx_get_iac_duty(void)       { return s_iacDuty; }
 static volatile uint8_t s_speedMph = 255;
 void can_rx_set_speed(uint8_t mph) { s_speedMph = mph; }
 uint8_t can_rx_get_speed(void)     { return s_speedMph; }
+static volatile uint8_t s_resetReason = 0xFF;
+void can_rx_set_reset_reason(uint8_t r) { s_resetReason = r; }
+uint8_t can_rx_get_reset_reason(void)   { return s_resetReason; }
 
 /* Launch status from ECU CAN-poll ports response. */
 bool can_rx_get_launch_active(void)

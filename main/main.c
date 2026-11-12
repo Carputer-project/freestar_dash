@@ -10,8 +10,12 @@
 #include "can_rx.h"
 #include "can_tx.h"
 #include "espnow_link.h"
+#include "ota_update.h"
 #include "ui.h"
+#include "sd_datalogger.h"
 #include "driver/twai.h"
+#include "esp_ota_ops.h"
+#include "esp_app_desc.h"
 #include "driver/usb_serial_jtag.h"
 
 static const char *TAG = "main";
@@ -82,6 +86,8 @@ static void ui_persist_task(void *arg)
 
 void app_main(void)
 {
+    sd_datalogger_early_init();
+
     /* NVS first: ui_init loads persisted settings (dashui namespace) and
      * espnow_link_init's own nvs_flash_init becomes a harmless no-op. */
     esp_err_t nvs_ret = nvs_flash_init();
@@ -145,8 +151,18 @@ void app_main(void)
     ESP_LOGI(TAG, "Initializing ESP-NOW link to iobox3");
     ESP_ERROR_CHECK(espnow_link_init());
 
+    /* Serves the update/provision page on the dash's own AP. Not fatal if the
+     * partition table has no idle slot (that is a build made against the old
+     * single-app table, which physically cannot update itself). */
+    if (ota_update_init() != ESP_OK) {
+        ESP_LOGW(TAG, "OTA update page unavailable");
+    }
+
     ESP_LOGI(TAG, "Starting CAN UI update task (20Hz)");
     xTaskCreateWithCaps(can_update_task, "can_update", 4096, NULL, 5, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    
+    sd_datalogger_init();
+    sd_datalogger_start();
 
     ESP_LOGI(TAG, "Starting UI persistence task");
     /* Internal RAM stack REQUIRED: this task calls nvs_commit(), which is a
@@ -156,6 +172,15 @@ void app_main(void)
      * stack here asserts the moment a settings change triggers a write -
      * i.e. on every button press on the settings page. */
     xTaskCreate(ui_persist_task, "ui_persist", 4096, NULL, 3, NULL);
+
+    /* Reached the end of boot with the display, CAN, link and storage all up.
+     * With CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE this is what turns the
+     * PENDING_VERIFY slot into the accepted one; without it the next reset
+     * would boot the previous image instead. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    ESP_LOGI(TAG, "boot complete on %s (%s)", running ? running->label : "?",
+             esp_app_get_description()->version);
+    esp_ota_mark_app_valid_cancel_rollback();
 
     /* console DISABLED: usb_serial_jtag_driver_install reconfigures the
      * GPIO19/20 pads (S3 USB D-/D+) and severs the TWAI RX input — CAN

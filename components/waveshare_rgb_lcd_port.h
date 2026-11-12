@@ -67,6 +67,9 @@ esp_err_t waveshare_esp32_s3_rgb_lcd_init(esp_lv_adapter_tear_avoid_mode_t tear_
                                           esp_lcd_panel_handle_t *panel_handle,
                                           esp_lcd_touch_handle_t *touch_handle);
 
+esp_err_t waveshare_can_sel_enable(void);
+esp_err_t waveshare_sd_cs_enable(void);
+
 esp_err_t waveshare_rgb_lcd_backlight_on(void);
 
 esp_err_t waveshare_can_sel_enable(void);

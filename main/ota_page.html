@@ -1,0 +1,271 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FREESTAR DASH</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 18px 16px 40px;
+         background: #10141a; color: #e8eef6; max-width: 620px; }
+  h1 { font-size: 20px; letter-spacing: .16em; font-weight: 600; margin: 0 0 2px; }
+  h2 { font-size: 13px; letter-spacing: .14em; text-transform: uppercase;
+       color: #7f8fa3; margin: 26px 0 8px; font-weight: 600; }
+  .card { border: 1px solid #26303d; border-radius: 10px; padding: 14px; background: #161c24; }
+  code, .mono { font-family: ui-monospace, monospace; }
+  #st span { display: inline-block; margin-right: 14px; }
+  .ok { color: #36d07a; } .bad { color: #ef5b5b; }
+  input[type=file] { width: 100%; margin-bottom: 10px; color: #b9c6d6; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 9px;
+       border-radius: 8px; border: 1px solid #2b3644; background: #0d1218; color: #e8eef6; }
+  button { padding: 9px 16px; border-radius: 8px; border: 0; background: #2f6fed; color: #fff;
+           font-weight: 600; font-size: 14px; }
+  button:disabled { background: #2a3441; color: #6c7a8b; }
+  progress { width: 100%; height: 12px; margin-top: 12px; }
+  #msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
+  .hint { color: #7f8fa3; font-size: 12.5px; margin-top: 10px; }
+  button.sm { padding: 3px 9px; font-size: 12px; margin-left: 6px; }
+  .row { padding: 5px 0; }
+  .sp8 { height: 8px; }
+</style>
+
+<h1>FREESTAR DASH</h1>
+<div class="hint">Update / provision page served by the dash itself. No internet needed for the
+file upload below; the GitHub path borrows a WiFi network you provision.</div>
+
+<h2>Status</h2>
+<div class="card"><div id="st" class="mono">reading&hellip;</div></div>
+
+<h2>Firmware update</h2>
+<div class="card">
+  <div id="gnet" class="hint">no update network configured</div>
+  <progress id="gp" max="100" value="0"></progress>
+  <div id="gmsg" class="hint" style="min-height:18px"></div>
+  <div id="glist" class="mono" style="font-size:13px;margin:6px 0 4px"></div>
+  <div style="margin-top:10px">
+    <button id="chk" onclick="gcheck()">Check for updates</button>
+    <button id="ins" onclick="ginstall()" disabled>Install selected</button>
+  </div>
+  <div class="hint">Fetched from the product's GitHub Releases page, verified by size and
+  SHA-256, then written to the idle slot. Tick a box to update that board: a box is sent its
+  image over the radio link and restarts, and <b>the dash is installed last</b> so it comes up
+  already knowing its box. <b>The dash's access point drops while it downloads</b> &mdash; this
+  page reconnects by itself; if it does not, rejoin the dash network and reload. Refused while
+  the engine runs or the car moves.</div>
+</div>
+
+<h2>Firmware from a file</h2>
+<div class="card">
+  <input type="file" id="f" accept=".bin,application/octet-stream">
+  <button id="b" onclick="up()">Upload &amp; install</button>
+  <progress id="p" max="100" value="0"></progress>
+  <div id="msg"></div>
+  <div class="hint">The fallback for a car with no signal. Writes the idle slot and reboots
+  into it. If the new build does not reach the end of boot it rolls back to the previous one
+  by itself.</div>
+</div>
+
+<h2>Update network</h2>
+<div class="card">
+  <input type="text" id="ssid" placeholder="WiFi name (2.4 GHz)">
+  <div class="sp8"></div>
+  <input type="password" id="wpw" placeholder="WiFi password (blank if open)" autocomplete="new-password">
+  <div style="margin-top:10px">
+    <button onclick="nsave()">Save network</button>
+    <button class="sm" onclick="nclear()">Forget</button>
+  </div>
+  <div id="nmsg" class="hint"></div>
+  <div class="hint">Used only while an update is being fetched. Nothing here is compiled into
+  the firmware &mdash; each dash is provisioned once.</div>
+</div>
+
+<h2>Dash access point</h2>
+<div class="card">
+  <input type="password" id="pw" placeholder="new AP password (8-63 chars)" autocomplete="new-password">
+  <div style="margin-top:10px"><button onclick="chg()">Change password</button></div>
+  <div id="pwm" class="hint"></div>
+</div>
+
+<h2>Devices</h2>
+<div class="card">
+  <button id="pb" onclick="pstart()">Open pairing window (120&nbsp;s)</button>
+  <div id="pst" class="hint">no window open</div>
+  <div id="plist" class="mono" style="margin-top:12px;font-size:13px"></div>
+  <div class="hint">Only devices you tap PAIR on are adopted. A device already paired to
+  another dash has to be cleared on its own console first. Pairing is refused while the
+  engine is running or the car is moving.</div>
+</div>
+
+<script>
+function $(i){return document.getElementById(i);}
+let ready=false;
+async function st(){
+  try{
+    const r=await fetch('/status',{cache:'no-store'});
+    const j=await r.json();
+    ready=j.ready;
+    $('st').innerHTML =
+      '<span>FW <b>'+j.fw+'</b></span>'+
+      '<span>slot <b>'+j.slot+'</b></span>'+
+      '<span>RPM <b>'+j.rpm+'</b></span>'+
+      '<span>speed <b>'+j.mph+'</b></span>'+
+      '<span class="'+(j.ready?'ok':'bad')+'">'+(j.ready?'READY':'engine running / moving &mdash; upload blocked')+'</span>'+
+      (j.busy?'<span class="bad">channel busy</span>':'');
+    $('b').disabled = !j.ready || j.busy;
+  }catch(e){ $('st').innerHTML='<span class="bad">no answer from dash</span>'; }
+}
+setInterval(st,1500); st();
+
+/* ---- GitHub update ---------------------------------------------------- */
+let gUpdate=false, gBusy=false, gConfigured=false;
+/* Tick state per image, kept out of the DOM so the 1.5 s poll cannot wipe a
+ * click. Default: dash on, boxes off - the common case is a dash-only update. */
+const gsel={};
+let gsig='';
+
+async function gs(){
+  try{
+    const j=await (await fetch('/git',{cache:'no-store'})).json();
+    gUpdate=j.update; gBusy=j.busy; gConfigured=j.configured;
+
+    $('gnet').innerHTML = j.configured
+      ? 'network <b>'+j.ssid+'</b> &middot; running <b>'+j.running+'</b>'
+      : '<span class="bad">no update network configured</span> &mdash; set one below';
+
+    if(j.total) $('gp').value = Math.round(j.done*100/j.total);
+    else if(j.stage==='idle') $('gp').value = 0;
+
+    let m='';
+    if(j.stage==='ok') m='<span class="ok">'+j.msg+'</span>';
+    else if(j.stage==='fail') m='<span class="bad">'+j.msg+'</span>';
+    else if(j.busy) m='<span class="ok">'+j.stage+'</span> '+j.msg;
+    else if(j.tag) m='release <b>'+j.tag+'</b> &middot; no check run yet';
+    $('gmsg').innerHTML=m;
+
+    let h='';
+    for(const im of j.images){
+      if(!im.present) continue;
+      if(!(im.name in gsel)) gsel[im.name] = (im.name==='dash');
+      h+='<label class="row" style="display:block"><input type="checkbox" data-im="'+im.name+'"> '+
+         im.name+' <b>'+im.ver+'</b> '+
+         (im.size?'<span class="hint">'+Math.round(im.size/1024)+' KB</span>':'')+'</label>';
+    }
+    /* Rebuild only when the LIST changes, so a click is not wiped by the 1.5 s
+     * poll. Ticks are re-applied from gsel on every pass. */
+    if(h!==gsig){ gsig=h; $('glist').innerHTML=h; }
+    for(const cb of $('glist').querySelectorAll('input[data-im]')){
+      cb.checked = !!gsel[cb.dataset.im];
+      cb.onchange = ()=>{ gsel[cb.dataset.im]=cb.checked; };
+    }
+
+    $('chk').disabled = gBusy || !gConfigured || !ready;
+    $('ins').disabled = gBusy || !gConfigured || !ready ||
+                        !j.images.some(i=>i.present);
+  }catch(e){
+    /* Expected while the AP is down for the download window. */
+    $('gmsg').innerHTML='<span class="hint">dash off the air &mdash; downloading or rebooting. Rejoin the dash network and reload if this persists.</span>';
+  }
+}
+setInterval(gs,1500); gs();
+
+function gcheck(){
+  $('gmsg').textContent='checking ...';
+  fetch('/git/check',{method:'POST'})
+   .then(r=>r.text()).then(t=>{ $('gmsg').textContent=t; })
+   .catch(()=>{});
+}
+function ginstall(){
+  const names=Object.keys(gsel).filter(n=>gsel[n]);
+  if(!names.length){ $('gmsg').textContent='tick at least one image'; return; }
+  const boxes=names.filter(n=>n!=='dash');
+  let q='Download and install: '+names.join(' + ')+'?';
+  if(boxes.length) q+='\n\nThe '+boxes.join(' + ')+' image is sent over the radio link; '+
+                      'that board restarts when it is written. The dash is installed last.';
+  if(names.includes('dash')) q+='\n\nThe dash reboots when it finishes.';
+  if(!confirm(q)) return;
+  $('gmsg').textContent='starting ...';
+  fetch('/git/install',{method:'POST',headers:{'Content-Type':'text/plain'},
+    body:'images='+names.join(',')})
+   .then(r=>r.text()).then(t=>{ $('gmsg').textContent=t; })
+   .catch(()=>{});
+}
+
+/* ---- update network --------------------------------------------------- */
+function nsave(){
+  const s=$('ssid').value.trim();
+  if(!s){ $('nmsg').textContent='enter the WiFi name'; return; }
+  fetch('/net',{method:'POST',headers:{'Content-Type':'text/plain'},
+    body:'ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent($('wpw').value)})
+   .then(r=>r.text()).then(t=>{ $('nmsg').textContent=t; $('wpw').value=''; gs(); })
+   .catch(()=>{ $('nmsg').textContent='failed'; });
+}
+function nclear(){
+  if(!confirm('Forget the update network? Updates by air stop working until one is set again.')) return;
+  fetch('/net',{method:'POST',headers:{'Content-Type':'text/plain'},body:'clear=1'})
+   .then(r=>r.text()).then(t=>{ $('nmsg').textContent=t; gs(); })
+   .catch(()=>{ $('nmsg').textContent='failed'; });
+}
+
+/* ---- local file upload ------------------------------------------------ */
+function up(){
+  const f=$('f').files[0];
+  if(!f){ $('msg').textContent='choose a .bin first'; return; }
+  if(!confirm('Install '+f.name+' ('+Math.round(f.size/1024)+' KB)?\n\nThe dash reboots when the upload finishes.')) return;
+  const x=new XMLHttpRequest();
+  x.open('POST','/update');
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  x.upload.onprogress=e=>{ if(e.lengthComputable) $('p').value=e.loaded*100/e.total; };
+  x.onload=()=>{ $('msg').textContent=x.responseText; if(x.status===200){ $('p').value=100; setTimeout(st,2000);} };
+  x.onerror=()=>{ $('msg').textContent='upload failed (link dropped)'; };
+  $('msg').textContent='uploading '+f.name+' ...';
+  $('b').disabled=true;
+  x.send(f);
+}
+
+function chg(){
+  const p=$('pw').value;
+  if(p.length<8){ $('pwm').textContent='too short - 8 characters minimum'; return; }
+  fetch('/config',{method:'POST',headers:{'Content-Type':'text/plain'},body:'pass='+encodeURIComponent(p)})
+   .then(r=>r.text()).then(t=>{ $('pwm').textContent=t; $('pw').value=''; })
+   .catch(()=>{ $('pwm').textContent='failed'; });
+}
+
+/* ---- pairing ---------------------------------------------------------- */
+async function ps(){
+  try{
+    const j=await (await fetch('/pair',{cache:'no-store'})).json();
+    $('pb').disabled=j.open;
+    $('pst').innerHTML = j.open
+      ? '<span class="ok">window open &mdash; '+j.left+' s left</span>'
+      : 'no window open';
+    let h='';
+    for(const r of j.roles){
+      h+='<div style="padding:5px 0">'+r.name+': '+
+         (r.mac ? '<b>'+r.mac+'</b><button class="sm" onclick="pf('+r.id+')">forget</button>'
+                : '<span class="hint">not paired</span>')+'</div>';
+    }
+    for(const c of j.cands){
+      h+='<div style="padding:7px 0;border-top:1px solid #26303d">found '+c.name+
+         ' <b>'+c.mac+'</b><button class="sm" onclick="pa('+c.role+',\''+c.mac+'\')">PAIR</button></div>';
+    }
+    $('plist').innerHTML=h;
+  }catch(e){ $('pst').textContent='no answer from dash'; }
+}
+setInterval(ps,1500); ps();
+
+function pstart(){
+  fetch('/pair/start',{method:'POST',headers:{'Content-Type':'text/plain'},body:'roles=7'})
+   .then(r=>r.text()).then(t=>{ $('pst').textContent=t; ps(); })
+   .catch(()=>{ $('pst').textContent='failed'; });
+}
+function pa(role,mac){
+  fetch('/pair/accept',{method:'POST',headers:{'Content-Type':'text/plain'},
+    body:'role='+role+'&mac='+encodeURIComponent(mac)})
+   .then(r=>r.text()).then(t=>{ $('pst').textContent=t; ps(); })
+   .catch(()=>{ $('pst').textContent='failed'; });
+}
+function pf(role){
+  if(!confirm('Forget this device? The dash will stop hearing it until it is paired again.')) return;
+  fetch('/pair/forget',{method:'POST',headers:{'Content-Type':'text/plain'},body:'role='+role})
+   .then(r=>r.text()).then(t=>{ $('pst').textContent=t; ps(); })
+   .catch(()=>{ $('pst').textContent='failed'; });
+}
+</script>

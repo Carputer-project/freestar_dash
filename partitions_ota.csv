@@ -1,0 +1,16 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# Dual-OTA layout for freestar_dash.
+#
+# nvs MUST keep the exact offset/size of partitions_singleapp_large.csv
+# (0x9000 / 0x6000) so the already-stored config survives the migration:
+# gas calibration, A-thresholds, dash face/warn settings, dashmac/diagmac,
+# shift-light and the new "link" namespace (AP ssid/password, paired box).
+#
+# Offsets left blank on purpose: gen_esp32part.py aligns app partitions to
+# 0x10000 and packs data partitions, which is the only way to be sure the
+# layout stays valid if a size ever changes.
+nvs,      data, nvs,     ,        0x6000,
+otadata,  data, ota,     ,        0x2000,
+phy_init, data, phy,     ,        0x1000,
+ota_0,    app,  ota_0,   ,        6M,
+ota_1,    app,  ota_1,   ,        6M,

@@ -46,11 +46,21 @@ typedef struct {
     uint8_t  iacMode;      // 0=man, 1=auto, 2=follow (from iobox3 0xB0)
     bool     buzzerOn;     // from iobox3 0xB0
     uint8_t  speedMph;     // from iobox3 0xB0 f[2] (ABS/LM393 input)
+    uint8_t  resetReason;  // from iobox3 0xB0 f[19]: last reset cause (ESP_RST_*)
     bool     launchActive; // ECU says launch is ENGAGED: status2 bit3, broadcast group 10 byte 1
     bool     launchArmed;  // dash-side intent: LAUNCH ARM pressed AND ECU polled us recently
                            // (bit0 of the ports-response byte cleared, active-low). This is
                            // what the button highlights — the button shows intent, not outcome.
     uint8_t  syncLossReason; // ECU lost sync reason code (0=none, 2=missing tooth, 11=cam/crank, etc.)
+    /* Bridge 0xC1 source (freestar_ecu_bridge). Filled only when the MS2 CAN
+     * broadcast is silent — see the source selection in can_rx.c. */
+    bool     bridgeOk;     /* a 0xC1 frame arrived within 1.5 s */
+    uint8_t  source;       /* 0 = MS2 CAN / SDB (or nothing), 1 = bridge 0xC1 */
+    int16_t  mph10;        /* vehicle speed, mph x10        (bridge only) */
+    int16_t  stft10;       /* short-term fuel trim, % x10   (bridge only) */
+    int16_t  ltft10;       /* long-term fuel trim,  % x10   (bridge only) */
+    uint16_t o2mv;         /* upstream O2, mV               (bridge only) */
+    bool     mil;          /* check-engine lamp             (bridge only) */
     uint32_t lastRxMs;
     uint32_t lastSdbMs;
 } dash_data_t;
@@ -88,6 +98,8 @@ void can_rx_set_iac_duty(uint8_t duty);    /* B0 v6 byte [14]: 0-100% IAC duty *
 uint8_t can_rx_get_iac_duty(void);         /* last reported IAC duty, 0xFF = none yet */
 void can_rx_set_speed(uint8_t mph);        /* B0 v5 byte [2]: 0-255 mph, 255 = none yet */
 uint8_t can_rx_get_speed(void);            /* last reported speed, 255 = none yet */
+void can_rx_set_reset_reason(uint8_t r);   /* B0 v8 byte [19]: last reset cause */
+uint8_t can_rx_get_reset_reason(void);     /* last reported reset reason, 0xFF = none yet */
 
 /* Launch status from ECU CAN-poll ports response. */
 bool can_rx_get_launch_active(void);
@@ -98,5 +110,14 @@ bool can_rx_get_launch_active(void);
 void can_rx_set_table_btn(bool on);
 void can_rx_set_launch_btn(bool armed);
 uint8_t can_rx_probe_ports(void);            /* current Remote Port3 byte (bit1=VE, bit0=launch) */
+
+/* Engine data from freestar_ecu_bridge (ESP-NOW 0xC1, 32 or 40 bytes), called
+ * from link_recv_cb(). It is only USED when the MS2 CAN broadcast and the SDB
+ * stream are both silent — a car with a real MS2 keeps its own CAN data, which
+ * carries fields OBD-II cannot (fuel table, launch, rev limiter). Same
+ * fixed-point units as the CAN path, so nothing downstream cares which source
+ * produced the numbers. */
+void can_rx_set_bridge_frame(const uint8_t *f, int len);
+bool can_rx_bridge_active(void);             /* true when 0xC1 is the live source */
 
 #endif

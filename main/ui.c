@@ -874,11 +874,12 @@ static void build_boot(void) {
     lv_obj_set_style_bg_color(s_scr_main_boot, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(s_scr_main_boot, LV_OPA_COVER, 0);
 
-    /* Title "7A-GTE" - neon cyan */
-    neon_label(s_scr_main_boot, "7A-GTE", &lv_font_montserrat_48, COL_AFR, 0, -90);
+    /* Title "FREESTAR" - neon cyan. Branding only: the old "7A-GTE" was this
+     * car's engine code and cannot ship on a customer unit. */
+    neon_label(s_scr_main_boot, "FREESTAR", &lv_font_montserrat_48, COL_AFR, 0, -90);
 
-    /* Subtitle "MS DASH" - neon magenta */
-    neon_label(s_scr_main_boot, "MS DASH", &lv_font_montserrat_30, COL_MAG, 0, -15);
+    /* Subtitle "DASH" - neon magenta */
+    neon_label(s_scr_main_boot, "DASH", &lv_font_montserrat_30, COL_MAG, 0, -15);
 
     /* Progress bar */
     s_boot_bar = lv_bar_create(s_scr_main_boot);
@@ -901,12 +902,9 @@ static void build_boot(void) {
     lv_obj_set_style_text_font(booting, &lv_font_montserrat_14, 0);
     lv_obj_align(booting, LV_ALIGN_CENTER, 0, 113);
 
-    /* Footer */
-    lv_obj_t *foot = lv_label_create(s_scr_main_boot);
-    lv_label_set_text(foot, "MS2/EXTRA 3.4.4   CAN DASH");
-    lv_obj_set_style_text_color(foot, lv_color_hex(COL_DIM), 0);
-    lv_obj_set_style_text_font(foot, &lv_font_montserrat_12, 0);
-    lv_obj_align(foot, LV_ALIGN_CENTER, 0, 215);
+    /* Footer: deliberately empty. "MS2/EXTRA 3.4.4" was this car's ECU and
+     * version; a shipped unit may run Speeduino or OBD-II through the bridge,
+     * so the boot screen names no protocol. */
 
     lv_scr_load(s_scr_main_boot);
 }
@@ -1623,19 +1621,21 @@ void ui_face_persist_once(void)
     }
 
     if (face_dirty) {
-        nvs_set_i32(h, "face", face_active);
+        esp_err_t e = nvs_set_i32(h, "face", face_active);
+        if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 face failed: %s", esp_err_to_name(e));
         for (int i = 0; i < FACE_COUNT; i++) {
             char key[8];
             snprintf(key, sizeof(key), "fst%d", i);
-            nvs_set_i32(h, key, face_state[i]);
+            esp_err_t e2 = nvs_set_i32(h, key, face_state[i]);
+            if (e2 != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 %s failed: %s", key, esp_err_to_name(e2));
         }
     }
-    if (theme_dirty) nvs_set_i32(h, "accent", accent);
-    if (night_dirty) nvs_set_i32(h, "night", night);
-    if (shift_dirty)  nvs_set_i32(h, "shift_rpm", shift_rpm);
-    if (gdamp_was_dirty) nvs_set_i32(h, "gdamp", gdamp_val);
-    if (glow_was_dirty)  nvs_set_i32(h, "glow", glow_val);
-    if (iac_tgt_was_dirty) nvs_set_i32(h, "iac_target", iac_tgt_val);
+    if (theme_dirty) { esp_err_t e = nvs_set_i32(h, "accent", accent); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 accent failed: %s", esp_err_to_name(e)); }
+    if (night_dirty) { esp_err_t e = nvs_set_i32(h, "night", night); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 night failed: %s", esp_err_to_name(e)); }
+    if (shift_dirty)  { esp_err_t e = nvs_set_i32(h, "shift_rpm", shift_rpm); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 shift_rpm failed: %s", esp_err_to_name(e)); }
+    if (gdamp_was_dirty) { esp_err_t e = nvs_set_i32(h, "gdamp", gdamp_val); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 gdamp failed: %s", esp_err_to_name(e)); }
+    if (glow_was_dirty)  { esp_err_t e = nvs_set_i32(h, "glow", glow_val); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 glow failed: %s", esp_err_to_name(e)); }
+    if (iac_tgt_was_dirty) { esp_err_t e = nvs_set_i32(h, "iac_target", iac_tgt_val); if (e != ESP_OK) ESP_LOGE(TAG, "nvs_set_i32 iac_target failed: %s", esp_err_to_name(e)); }
 
     /* nvs_commit() is the only one that matters: every nvs_set_i32 above is
      * buffered and discarded if the commit fails. It used to be unchecked, so
@@ -1646,6 +1646,8 @@ void ui_face_persist_once(void)
         ESP_LOGE(TAG, "nvs_commit failed: %s - settings LOST", esp_err_to_name(err));
         rearm_persist_flags(face_dirty, theme_dirty, night_dirty, shift_dirty,
                           gdamp_was_dirty, glow_was_dirty, iac_tgt_was_dirty);
+    } else {
+        if (theme_dirty) ESP_LOGI(TAG, "persisted: accent=%06x night=%d face=%d", (unsigned)accent, (int)night, face_active);
     }
     nvs_close(h);
 }
@@ -1763,6 +1765,10 @@ static void settings_nvs_load(void) {
     nvs_handle_t h;
     if (nvs_open("dashui", NVS_READONLY, &h) == ESP_OK) {
         int32_t v = 0;
+        esp_err_t err;
+        err = nvs_get_i32(h, "accent", &v);
+        ESP_LOGI(TAG, "NVS accent: err=%d val=%06x", err, (unsigned)(err == ESP_OK ? v : 0));
+        if (err != ESP_OK) ESP_LOGI(TAG, "NVS key 'accent' missing");
         if (nvs_get_i32(h, "shift_rpm", &v) == ESP_OK && v >= 4000 && v <= 9000)
             s_shift_rpm_cfg = v;
         if (nvs_get_i32(h, "w_clt", &v) == ESP_OK && v >= 1000 && v <= 2600)
@@ -1793,6 +1799,7 @@ static void settings_nvs_load(void) {
                 if (s_face_state[i] != -1) { s_face_active = i; break; }
             s_face_dirty = true;
         }
+        ESP_LOGI(TAG, "NVS night=%d face=%d face_states[%d,%d,%d]", s_night, s_face_active, s_face_state[0], s_face_state[1], s_face_state[2]);
         if (nvs_get_i32(h, "accent", &v) == ESP_OK)
             for (int i = 0; i < THEME_COUNT; i++)
                 if ((uint32_t)v == s_theme_colors[i]) { s_accent = (uint32_t)v; break; }
@@ -1875,6 +1882,7 @@ static void theme_highlight(void);
 
 static void theme_evt(lv_event_t *e) {
     uint32_t c = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    ESP_LOGI(TAG, "theme tapped: %06x (current %06x)", (unsigned)c, (unsigned)s_accent);
     if (c == s_accent) return;
     s_accent = c;
     s_theme_dirty = true;
@@ -2536,6 +2544,10 @@ void ui_update(const dash_data_t *d) {
         bool bo = d->ioboxOk;
         lv_label_set_text(s_iobox_lbl, bo ? "BOX OK" : "BOX LOST");
         lv_obj_set_style_bg_color(s_iobox_lbl, lv_color_hex(bo ? COL_GOOD : COL_BAD), 0);
+        if (bo) {
+            /* Log the box's last reset cause (0xFF = none yet, 12 = BROWNOUT, etc.) */
+            ESP_LOGI("UI", "iobox3 link up — last reset reason: %u", d->resetReason);
+        }
         /* Link came up — resend baselines so box learns dash's values.
          * NOTE: the IAC mode is deliberately NOT sent here. 'I' + a number is
          * the iobox3 MANUAL command (case 'I' falls through to manual for any
@@ -2642,9 +2654,12 @@ void ui_update(const dash_data_t *d) {
     lv_snprintf(buf, sizeof(buf), mapOk ? "%d" : "--", mapOk ? d->map / 10 : 0);
     bar_set_val(s_map_fill, s_map_val, 120, mapOk, 0, 250, mapOk ? d->map / 10 : 0, buf);
 
-    /* turbo boost = MAP above atmospheric (~100 kPa absolute). Reads 0 at
-     * vacuum/atmosphere, positive under boost; same pane as the MAP bar. */
-    int32_t boost = mapOk ? (d->map / 10) - 100 : 0;
+    /* turbo boost = MAP above AMBIENT, not above a hardcoded sea level.
+     * baro is kPa x10 from the ECU (bridge and CAN both provide it) and falls
+     * back to 1000 when stale; the sanity window stops a garbage value from
+     * inventing or hiding boost. At 2000 m this read 20 kPa low before. */
+    int32_t baro_kpa = (d->baro >= 700 && d->baro <= 1100) ? (d->baro / 10) : 100;
+    int32_t boost = mapOk ? (d->map / 10) - baro_kpa : 0;
     bool bstOk = mapOk && boost >= 0;
     lv_snprintf(buf, sizeof(buf), bstOk ? "+%d" : "--", boost);
     bar_set_val(s_bst_fill, s_bst_val, 120, bstOk, 0, 150, bstOk ? boost : 0, buf);
@@ -2653,8 +2668,8 @@ void ui_update(const dash_data_t *d) {
      * 0..150 gauge range. Hidden in open-loop mode (firmware never writes
      * boost_targ there -> reads 0) and whenever gp17 is stale. */
     int32_t tgt = d->bstTargKpa;
-    if (tgt > 100) {
-        int32_t tgtG = tgt - 100;
+    if (tgt > baro_kpa) {
+        int32_t tgtG = tgt - baro_kpa;
         if (tgtG > 150) tgtG = 150;
         lv_obj_align(s_bst_tgt, LV_ALIGN_BOTTOM_MID, 0, -(116 * tgtG) / 150);
         lv_obj_clear_flag(s_bst_tgt, LV_OBJ_FLAG_HIDDEN);

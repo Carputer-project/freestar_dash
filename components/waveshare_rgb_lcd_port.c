@@ -13,6 +13,7 @@
 
 static const char *TAG = "lcd_port";
 static bool s_i2c_ready = false;
+static uint8_t s_expander_out = 0x00;
 
 #if CONFIG_EXAMPLE_LCD_TOUCH_CONTROLLER_GT911
 static esp_err_t i2c_master_init_if_needed(void)
@@ -88,6 +89,8 @@ esp_err_t waveshare_rgb_lcd_backlight_on(void)
 
     ESP_ERROR_CHECK(i2c_master_init_if_needed());
     ESP_ERROR_CHECK(ch422g_init_for_output());
+    s_expander_out = write_buf;
+    ESP_LOGI(TAG, "expander out=0x%02x (SD CS low)", write_buf);
     return i2c_master_write_to_device(I2C_MASTER_NUM, 0x38, &write_buf, 1, I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
 }
 
@@ -199,5 +202,20 @@ esp_err_t waveshare_can_sel_enable(void)
     ESP_ERROR_CHECK(i2c_master_write_to_device(I2C_MASTER_NUM, 0x24, &write_buf, 1, I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS));
     
     write_buf = 0x2E;
+    s_expander_out = write_buf;
+    ESP_LOGI(TAG, "expander out=0x%02x (SD CS low)", write_buf);
+    return i2c_master_write_to_device(I2C_MASTER_NUM, 0x38, &write_buf, 1, I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
+}
+
+esp_err_t waveshare_sd_cs_enable(void)
+{
+    // Drive SD CS (EXIO4, bit4) low via CH422G, keep other bits as-is
+    uint8_t write_buf = 0x01;
+    ESP_ERROR_CHECK(i2c_master_init_if_needed());
+    ESP_ERROR_CHECK(i2c_master_write_to_device(I2C_MASTER_NUM, 0x24, &write_buf, 1, I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS));
+    if (s_expander_out == 0) s_expander_out = 0x2E;
+    s_expander_out &= ~(1 << 4);
+    write_buf = s_expander_out;
+    ESP_LOGI(TAG, "expander out=0x%02x (SD CS low)", write_buf);
     return i2c_master_write_to_device(I2C_MASTER_NUM, 0x38, &write_buf, 1, I2C_MASTER_TIMEOUT_MS / portTICK_PERIOD_MS);
 }

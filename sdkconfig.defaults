@@ -23,6 +23,18 @@ CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 # partition; size-optimising is what makes the pending CAN_RX_GROUPS 18->44
 # (Broadcast-2 gp43) decode affordable WITHOUT repartitioning the flash.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# ---- Dual-OTA partition table -------------------------------------------
+# partitions_ota.csv: nvs (unchanged 0x9000/0x6000, so stored config
+# survives), otadata, two 6 MB app slots. Installing this table needs ONE
+# physical USB reflash; after that every update is an upload to the dash's
+# own AP at http://192.168.4.1/.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
+# A freshly-flashed image starts in PENDING_VERIFY: if it resets before
+# main.c calls esp_ota_mark_app_valid_cancel_rollback(), the bootloader goes
+# back to the previous slot instead of boot-looping a bad build.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # A task that stops feeding the idle task now reboots the dash instead of silently
 # freezing on stale gauges. The 5 s timeout is generous vs the worst measured
 # blocking path (TFT begin() ~300 ms/display).
